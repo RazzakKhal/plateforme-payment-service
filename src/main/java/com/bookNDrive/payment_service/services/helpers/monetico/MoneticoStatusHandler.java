@@ -48,15 +48,21 @@ public class MoneticoStatusHandler {
             String dataToValidate = moneticoBuilder.dataConstructFromMoneticoReturn(returnParameters);
             String macCalcul = moneticoBuilder.generateMac(dataToValidate, moneticoProperties.key());
 
+            var payment = paymentRepository.findByReferenceForUpdate(reference)
+                    .orElseThrow(() -> new PaymentNotFoundException(reference));
+
             if (macCalcul.equalsIgnoreCase(macRecu)) {
+                if (payment.getStatus().equals(PaymentStatus.COMPLETED) || payment.getStatus().equals(PaymentStatus.SUCCESS)) {
+                    return SUCCESS_RETURN;
+                }
                 if ("paiement".equals(codeRetour) || "payetest".equals(codeRetour)) {
-                    var payment = markAsSuccess(reference, macRecu, returnParameters);
+                    markAsSuccess(payment, macRecu, returnParameters);
                     outboxService.saveEventBeforePublishing(
                             new PaymentCreated(paymentMapper.paymentToPaymentDto(payment))
                     );
                     log.info("Callback Monetico traite avec succes reference={} codeRetour={}", reference, codeRetour);
                 } else {
-                    markAsFailed(reference, returnParameters);
+                    markAsFailed(payment, returnParameters);
                 }
                 return SUCCESS_RETURN;
             }
@@ -66,7 +72,7 @@ public class MoneticoStatusHandler {
                     reference,
                     SensitiveDataMasker.maskKeepingPrefix(macRecu, 6)
             );
-            markAsInvalidSignature(reference, macRecu, returnParameters);
+            markAsInvalidSignature(payment, macRecu, returnParameters);
             return FAILED_RETURN;
         } catch (
                 Exception e
@@ -78,41 +84,36 @@ public class MoneticoStatusHandler {
 
     }
 
-    private Payment markAsSuccess(String reference, String macRecu, Map<String, String> retourParams) {
-        return paymentRepository.findByReference(reference)
-                .map(payment -> {
-                    payment.setMacRecu(macRecu);
-                    payment.setRawReturnParams(retourParams.toString());
-                    payment.setDateValidation(ZonedDateTime.of(LocalDateTime.now(), ZoneId.of("Europe/Paris")));
-                    payment.setStatus(PaymentStatus.SUCCESS);
-                    log.info("Paiement valide reference={} status={}", reference, PaymentStatus.SUCCESS);
-                    return paymentRepository.save(payment);
-                })
-                .orElseThrow(() -> new PaymentNotFoundException(reference));
+    private void markAsSuccess(Payment payment, String macRecu, Map<String, String> retourParams) {
+
+        payment.setMacRecu(macRecu);
+        payment.setRawReturnParams(retourParams.toString());
+        payment.setDateValidation(ZonedDateTime.of(LocalDateTime.now(), ZoneId.of("Europe/Paris")));
+        payment.setStatus(PaymentStatus.SUCCESS);
+        log.info("Paiement valide reference={} status={}", payment.getReference(), PaymentStatus.SUCCESS);
+        paymentRepository.save(payment);
+
     }
 
-    private void markAsInvalidSignature(String reference, String macRecu, Map<String, String> retourParams) {
-        paymentRepository.findByReference(reference).ifPresent(payment -> {
-            payment.setMacRecu(macRecu);
-            payment.setRawReturnParams(retourParams.toString());
-            payment.setStatus(PaymentStatus.INVALID_SIGNATURE);
-            paymentRepository.save(payment);
-            log.warn("Paiement marque avec signature invalide reference={} status={}", reference, PaymentStatus.INVALID_SIGNATURE);
-        });
+    private void markAsInvalidSignature(Payment payment, String macRecu, Map<String, String> retourParams) {
+
+        payment.setMacRecu(macRecu);
+        payment.setRawReturnParams(retourParams.toString());
+        payment.setStatus(PaymentStatus.INVALID_SIGNATURE);
+        paymentRepository.save(payment);
+        log.warn("Paiement marque avec signature invalide reference={} status={}", payment.getReference(), PaymentStatus.INVALID_SIGNATURE);
     }
 
-    private void markAsFailed(String reference, Map<String, String> retourParams) {
-        paymentRepository.findByReference(reference).ifPresent(payment -> {
-            payment.setRawReturnParams(retourParams.toString());
-            payment.setStatus(PaymentStatus.FAILED);
-            paymentRepository.save(payment);
-            log.warn(
-                    "Paiement echoue reference={} codeRetour={} status={}",
-                    reference,
-                    retourParams.get("code-retour"),
-                    PaymentStatus.FAILED
-            );
-        });
+    private void markAsFailed(Payment payment, Map<String, String> retourParams) {
+        payment.setRawReturnParams(retourParams.toString());
+        payment.setStatus(PaymentStatus.FAILED);
+        paymentRepository.save(payment);
+        log.warn(
+                "Paiement echoue reference={} codeRetour={} status={}",
+                payment.getReference(),
+                retourParams.get("code-retour"),
+                PaymentStatus.FAILED
+        );
     }
 
     private String requireParam(Map<String, String> returnParameters, String key) {
