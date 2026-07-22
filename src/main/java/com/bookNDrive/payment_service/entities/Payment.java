@@ -30,6 +30,8 @@ public class Payment extends BaseEntity {
 
     private String macEnvoye;
     private String macRecu;
+
+    @Column(columnDefinition = "text")
     private String contexteCommande;
     private ZonedDateTime dateValidation;
 
